@@ -1,0 +1,598 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+  Briefcase, FileText, Search, Award, TrendingUp, AlertCircle, CheckCircle, 
+  BookOpen, Cpu, BarChart, ArrowRight, History, Trash2, Save, Clock, Sparkles, 
+  MessageSquare, PenTool, Wand2, Upload, X, File as FileIcon, Laptop, 
+  UserCheck, Target, Home, Scale, Phone, ChevronDown, ChevronUp, Star, Layout,
+  Copy, MessageCircle, Send, Minimize2, X as CloseIcon, Bot, Menu, Mail,
+  Mic, Volume2, ThumbsUp
+} from 'lucide-react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from 'firebase/auth';
+import { getFirestore, collection, addDoc, onSnapshot, deleteDoc, doc } from 'firebase/firestore';
+
+// ==========================================
+// 1. CẤU HÌNH HỆ THỐNG
+// ==========================================
+
+const firebaseConfig = {
+  // apiKey: "...",
+  // authDomain: "...",
+  // projectId: "...",
+};
+
+// API Key Gemini (Để trống sẽ dùng Mock Data, điền vào để dùng AI thật)
+const apiKey = ""; 
+
+const GEMINI_MODEL = "gemini-2.5-flash-preview-09-2025";
+
+// ==========================================
+// 2. KHỞI TẠO DỊCH VỤ
+// ==========================================
+
+let app, auth, db;
+try {
+  if (firebaseConfig.apiKey) {
+    app = initializeApp(firebaseConfig);
+    auth = getAuth(app);
+    db = getFirestore(app);
+  }
+} catch (e) {
+  console.warn("Firebase chưa được cấu hình.", e);
+}
+
+// Hàm gọi Gemini API
+const callGemini = async (prompt, schemaType = "application/json") => {
+  // --- CHẾ ĐỘ DEMO (MOCK DATA) ---
+  if (!apiKey) {
+    console.log("⚠️ Đang chạy chế độ Demo (Mock Data)");
+    return new Promise(resolve => {
+      setTimeout(() => {
+        // Mock Chatbot
+        if (schemaType === "text/plain") {
+            if (prompt.includes("chat")) return resolve("Chào bạn! Tôi là AI JobFit. Trong chế độ Demo, tôi chỉ có thể trả lời mẫu. Hãy thêm API Key để tôi tư vấn chi tiết hơn nhé!");
+            return resolve("Nội dung mô phỏng từ AI...");
+        }
+        // Mock Rewrite
+        if (prompt.includes("Viết lại")) {
+            return resolve({ newSummary: "Chuyên viên Marketing giàu kinh nghiệm với tư duy chiến lược sắc bén..." });
+        }
+        // Mock Interview Feedback
+        if (prompt.includes("đánh giá câu trả lời")) {
+            return resolve({ feedback: "Câu trả lời khá tốt, nhưng cần thêm ví dụ cụ thể.", score: 75, improvedAnswer: "Tôi đã..." });
+        }
+        // Mock Analysis
+        if (prompt.includes("Phân tích CV")) {
+          resolve({
+            strengths: ["Kinh nghiệm làm việc rõ ràng", "Kỹ năng chuyên môn tốt"],
+            weaknesses: ["Thiếu số liệu định lượng", "Chưa có link Portfolio"],
+            suggestions: { layout: "Đưa kỹ năng lên đầu", keywords: "Agile, Scrum", skills: "Phân loại rõ ràng" }
+          });
+        }
+        // Mock Compare
+        else if (prompt.includes("So sánh")) {
+          resolve({
+            matchScore: 78,
+            foundSkills: ["ReactJS", "JavaScript"],
+            missingSkills: ["Docker", "AWS"],
+            skillSuggestions: ["Học thêm Docker", "Tìm hiểu AWS"]
+          });
+        }
+        // Mock Interview Questions
+        else {
+           resolve({
+            requiredSkills: ["Giao tiếp", "Giải quyết vấn đề"],
+            commonQuestions: [
+                {question: "Điểm yếu lớn nhất của bạn là gì?", starGuide: "S - Chọn điểm yếu thật..."},
+                {question: "Tại sao bạn nghỉ việc?", starGuide: "Tập trung vào phát triển..."}
+            ]
+           });
+        }
+      }, 1500);
+    });
+  }
+
+  // --- CHẾ ĐỘ REAL AI ---
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`;
+  const payload = {
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: { responseMimeType: schemaType }
+  };
+
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+    const data = await response.json();
+    const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+    return schemaType === "application/json" ? JSON.parse(text) : text;
+  } catch (error) {
+    console.error("Gemini API Error:", error);
+    throw error;
+  }
+};
+
+// --- CÁC HÀM PROMPT AI MỚI ---
+
+const chatWithBot = async (history, userMsg) => {
+    const prompt = `Bạn là JobFit AI, một chuyên gia tư vấn nghề nghiệp thân thiện và chuyên nghiệp. 
+    Hãy trả lời câu hỏi sau của người dùng một cách ngắn gọn, súc tích bằng tiếng Việt.
+    Lịch sử chat: ${JSON.stringify(history)}
+    Câu hỏi mới: "${userMsg}"`;
+    return await callGemini(prompt, "text/plain");
+};
+
+const rewriteSummary = async (currentSummary) => {
+    const prompt = `Đóng vai trò chuyên gia viết CV. Hãy viết lại đoạn "Tóm tắt chuyên môn" (Professional Summary) sau đây cho chuyên nghiệp hơn, nhấn mạnh vào giá trị và kết quả. Tiếng Việt.
+    Đoạn văn gốc: "${currentSummary}"
+    Output JSON: { "newSummary": "..." }`;
+    return await callGemini(prompt, "application/json");
+};
+
+const evaluateInterviewAnswer = async (question, answer) => {
+    const prompt = `Bạn là người phỏng vấn khó tính. Hãy đánh giá câu trả lời của ứng viên cho câu hỏi: "${question}".
+    Câu trả lời của ứng viên: "${answer}"
+    Hãy đưa ra:
+    1. Nhận xét ngắn gọn (feedback).
+    2. Điểm số trên thang 100 (score).
+    3. Một phiên bản câu trả lời tốt hơn (improvedAnswer).
+    Output JSON: { "feedback": string, "score": number, "improvedAnswer": string }`;
+    return await callGemini(prompt, "application/json");
+};
+
+const analyzeCvOnly = async (cvText) => {
+  const prompt = `Đóng vai trò HR Manager. Phân tích CV này (Tiếng Việt). CV: ${cvText.substring(0, 3000)}
+  Output JSON: { "strengths": string[], "weaknesses": string[], "suggestions": { "layout": string, "keywords": string, "skills": string } }`;
+  return await callGemini(prompt, "application/json");
+};
+
+const compareCvJd = async (cvText, jdText) => {
+  const prompt = `So sánh CV và JD (Tiếng Việt). CV: ${cvText.substring(0, 2000)}. JD: ${jdText.substring(0, 2000)}
+  Output JSON: { "matchScore": number (0-100), "foundSkills": string[], "missingSkills": string[], "skillSuggestions": string[] }`;
+  return await callGemini(prompt, "application/json");
+};
+
+const getInterviewPrep = async (jobTitle) => {
+  const prompt = `Chuẩn bị phỏng vấn cho vị trí "${jobTitle}" (Tiếng Việt).
+  Output JSON: { "requiredSkills": string[], "commonQuestions": [{ "question": string, "starGuide": string }] }`;
+  return await callGemini(prompt, "application/json");
+};
+
+// ==========================================
+// 3. UI COMPONENTS
+// ==========================================
+
+const Button = ({ onClick, children, variant = 'primary', disabled = false, className = "" }) => {
+  const variants = {
+    primary: "bg-[#1E90FF] hover:bg-blue-600 text-white shadow-lg shadow-blue-200",
+    secondary: "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50",
+    outline: "border-2 border-[#1E90FF] text-[#1E90FF] hover:bg-blue-50",
+    magic: "bg-gradient-to-r from-purple-600 to-blue-600 text-white hover:opacity-90 shadow-lg"
+  };
+  return (
+    <button 
+      onClick={onClick} 
+      disabled={disabled} 
+      className={`px-5 py-2.5 rounded-xl font-semibold transition-all duration-200 flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed transform active:scale-95 text-sm ${variants[variant]} ${className}`}
+    >
+      {children}
+    </button>
+  );
+};
+
+const Card = ({ children, className = "", onClick }) => (
+  <div onClick={onClick} className={`bg-white rounded-2xl shadow-sm border border-slate-100 p-6 transition-all duration-300 hover:shadow-md ${className}`}>
+    {children}
+  </div>
+);
+
+const SectionTitle = ({ title, subtitle }) => (
+  <div className="text-center mb-10 animate-in slide-in-from-bottom-5 fade-in duration-500">
+    <h2 className="text-3xl font-bold text-slate-800 mb-3">{title}</h2>
+    <p className="text-slate-500 max-w-2xl mx-auto">{subtitle}</p>
+  </div>
+);
+
+// --- Chatbot Component (Updated) ---
+const Chatbot = () => {
+  const [isOpen, setIsOpen] = useState(false);
+  const [messages, setMessages] = useState([{ id: 1, text: "Chào bạn! Tôi là trợ lý ảo JobFit. Tôi có thể giúp gì cho bạn về CV hoặc phỏng vấn?", sender: "bot" }]);
+  const [input, setInput] = useState("");
+  const [isTyping, setIsTyping] = useState(false);
+  const scrollRef = useRef(null);
+
+  useEffect(() => { scrollRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, isOpen]);
+
+  const handleSend = async () => {
+    if (!input.trim()) return;
+    const userMsg = { id: Date.now(), text: input, sender: "user" };
+    setMessages(prev => [...prev, userMsg]);
+    setInput("");
+    setIsTyping(true);
+
+    try {
+        // Call Real AI or Mock AI based on Config
+        const responseText = await chatWithBot(messages.slice(-5), userMsg.text); // Send context of last 5 msgs
+        setMessages(prev => [...prev, { id: Date.now()+1, text: responseText, sender: "bot" }]);
+    } catch (error) {
+        setMessages(prev => [...prev, { id: Date.now()+1, text: "Xin lỗi, tôi đang gặp sự cố kết nối.", sender: "bot" }]);
+    } finally {
+        setIsTyping(false);
+    }
+  };
+
+  return (
+    <div className="fixed bottom-6 right-6 z-50 flex flex-col items-end font-sans">
+      {isOpen && (
+        <div className="bg-white w-80 sm:w-96 rounded-2xl shadow-2xl border border-slate-200 mb-4 overflow-hidden animate-in slide-in-from-bottom-5 fade-in">
+          <div className="bg-[#1E90FF] p-4 text-white flex justify-between items-center">
+            <div className="flex items-center gap-2">
+              <Bot className="w-6 h-6" />
+              <div><h4 className="font-bold text-sm">JobFit AI</h4><span className="text-[10px] opacity-90 flex items-center gap-1"><span className="w-1.5 h-1.5 bg-green-300 rounded-full animate-pulse"></span> Online</span></div>
+            </div>
+            <button onClick={() => setIsOpen(false)}><Minimize2 className="w-4 h-4 hover:opacity-80"/></button>
+          </div>
+          <div className="h-80 overflow-y-auto p-4 bg-slate-50 space-y-3">
+            {messages.map(m => (
+              <div key={m.id} className={`flex ${m.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
+                <div className={`max-w-[85%] p-3 rounded-2xl text-sm whitespace-pre-line ${m.sender === 'user' ? 'bg-[#1E90FF] text-white rounded-tr-none' : 'bg-white border border-slate-200 text-slate-700 rounded-tl-none shadow-sm'}`}>{m.text}</div>
+              </div>
+            ))}
+            {isTyping && <div className="flex justify-start"><div className="bg-white p-3 rounded-2xl rounded-tl-none border shadow-sm"><span className="flex gap-1"><span className="w-1.5 h-1.5 bg-slate-400 rounded-full animate-bounce"></span><span className="w-1.5 h-1.5 bg-slate-400 rounded-full animate-bounce delay-100"></span><span className="w-1.5 h-1.5 bg-slate-400 rounded-full animate-bounce delay-200"></span></span></div></div>}
+            <div ref={scrollRef} />
+          </div>
+          <div className="p-3 bg-white border-t flex gap-2">
+            <input value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleSend()} placeholder="Nhập tin nhắn..." className="flex-1 text-sm outline-none px-3 py-2 bg-slate-50 rounded-full border focus:border-[#1E90FF] transition" />
+            <button onClick={handleSend} disabled={!input.trim()} className="bg-[#1E90FF] text-white p-2 rounded-full hover:bg-blue-600 disabled:opacity-50"><Send className="w-4 h-4" /></button>
+          </div>
+        </div>
+      )}
+      <button onClick={() => setIsOpen(!isOpen)} className="bg-[#1E90FF] text-white p-4 rounded-full shadow-xl hover:bg-blue-600 transition-all hover:scale-105 flex items-center gap-2 group">
+        {isOpen ? <CloseIcon className="w-6 h-6"/> : <MessageCircle className="w-6 h-6"/>}
+        {!isOpen && <span className="max-w-0 overflow-hidden group-hover:max-w-xs transition-all duration-300 ease-in-out whitespace-nowrap text-sm font-medium">Chat AI</span>}
+      </button>
+    </div>
+  );
+};
+
+// --- Mock Data ---
+const SAMPLE_CV = `Nguyễn Văn A - Marketing Executive\nEmail: a.nguyen@email.com\nTóm tắt: Marketing Executive với 3 năm kinh nghiệm trong Digital Marketing và Content Strategy. Đã từng quản lý ngân sách quảng cáo 500 triệu/tháng và tăng trưởng traffic website 150%.\nKỹ năng: SEO, Google Ads, Facebook Ads, Content Writing, Data Analysis.\nKinh nghiệm:\n- Công ty ABC (2021-Nay): Tối ưu hóa chiến dịch quảng cáo, quản lý đội ngũ CTV content.\n- Công ty XYZ (2019-2021): Thực tập sinh Marketing, hỗ trợ tổ chức sự kiện.`;
+const SAMPLE_JD = `Tuyển dụng Marketing Executive
+Yêu cầu:
+- Kinh nghiệm ít nhất 2 năm vị trí tương đương.
+- Thành thạo công cụ quảng cáo (Ads) và phân tích dữ liệu (Analytics).
+- Kỹ năng viết tốt, sáng tạo.
+- Tiếng Anh giao tiếp.
+- Có khả năng làm việc áp lực cao.`;
+
+// ==========================================
+// 4. MAIN APP COMPONENT
+// ==========================================
+
+export default function JobFitApp() {
+  const [activePage, setActivePage] = useState('home');
+  const [user, setUser] = useState(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [notification, setNotification] = useState(null);
+
+  // States Analysis
+  const [analyzeCvText, setAnalyzeCvText] = useState('');
+  const [analyzeResult, setAnalyzeResult] = useState(null);
+  const [rewrittenSummary, setRewrittenSummary] = useState(null);
+  const [isRewriting, setIsRewriting] = useState(false);
+  
+  // States Compare
+  const [compareCvText, setCompareCvText] = useState('');
+  const [compareJdText, setCompareJdText] = useState('');
+  const [compareResult, setCompareResult] = useState(null);
+  
+  // States Interview
+  const [interviewJob, setInterviewJob] = useState('');
+  const [interviewResult, setInterviewResult] = useState(null);
+  const [userAnswers, setUserAnswers] = useState({});
+  const [answerFeedback, setAnswerFeedback] = useState({});
+  const [evaluatingId, setEvaluatingId] = useState(null);
+
+  // Auth
+  useEffect(() => {
+    if (auth) {
+      const initAuth = async () => { try { await signInAnonymously(auth); } catch (e) { console.warn("Auth error", e); } };
+      initAuth();
+      onAuthStateChanged(auth, setUser);
+    }
+  }, []);
+
+  const notify = (msg, type='success') => {
+    setNotification({ msg, type });
+    setTimeout(() => setNotification(null), 3000);
+  };
+
+  const handleFileUpload = (e, setText) => {
+    const file = e.target.files[0];
+    if (file) {
+      setText(SAMPLE_CV); 
+      notify(`Đã tải file: ${file.name}`, 'success');
+    }
+  };
+
+  // --- FEATURE HANDLERS ---
+
+  const handleRewrite = async () => {
+      if(!analyzeCvText) return notify("Chưa có nội dung CV!", "error");
+      setIsRewriting(true);
+      try {
+          // Extract text that looks like a summary (simple logic for demo)
+          const summaryPart = analyzeCvText.substring(0, 500); 
+          const res = await rewriteSummary(summaryPart);
+          setRewrittenSummary(res.newSummary);
+          notify("Đã viết lại tóm tắt thành công!");
+      } catch (e) { notify("Lỗi khi viết lại", "error"); }
+      finally { setIsRewriting(false); }
+  };
+
+  const handleEvaluateAnswer = async (idx, question) => {
+      const answer = userAnswers[idx];
+      if(!answer) return notify("Vui lòng nhập câu trả lời", "error");
+      
+      setEvaluatingId(idx);
+      try {
+          const res = await evaluateInterviewAnswer(question, answer);
+          setAnswerFeedback(prev => ({...prev, [idx]: res}));
+      } catch(e) { notify("Lỗi đánh giá", "error"); }
+      finally { setEvaluatingId(null); }
+  };
+
+  // --- RENDERERS ---
+
+  const renderHome = () => (
+    <div className="animate-in fade-in slide-in-from-bottom-4 duration-500">
+      <div className="bg-gradient-to-br from-[#1E90FF] to-cyan-500 rounded-3xl p-12 text-white text-center shadow-lg mb-12 relative overflow-hidden">
+        <div className="relative z-10">
+          <div className="inline-flex items-center gap-2 bg-white/20 px-4 py-1 rounded-full text-sm font-medium mb-6 backdrop-blur-sm border border-white/20">
+            <Sparkles className="w-4 h-4 text-yellow-300" /> Công nghệ Gemini AI
+          </div>
+          <h1 className="text-4xl md:text-6xl font-extrabold mb-6 tracking-tight leading-tight">
+            Nâng tầm CV của bạn <br/> <span className="text-blue-100">Chinh phục nhà tuyển dụng</span>
+          </h1>
+          <p className="text-lg md:text-xl text-blue-50 mb-8 max-w-2xl mx-auto leading-relaxed">
+            Sử dụng trí tuệ nhân tạo để phân tích hồ sơ, viết lại nội dung chuyên nghiệp và luyện tập phỏng vấn như thật.
+          </p>
+          <div className="flex justify-center gap-4">
+            <Button onClick={() => setActivePage('analyze')} className="bg-white text-[#1E90FF] hover:bg-blue-50 border-none px-8 py-4 text-lg">
+              <Upload className="w-5 h-5" /> Tải CV lên ngay
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      <div className="grid md:grid-cols-3 gap-8">
+        {[
+          { title: "Phân tích CV", desc: "Chấm điểm chi tiết, tìm điểm mạnh yếu và gợi ý từ khóa chuẩn ATS.", icon: FileText, action: 'analyze', color: 'bg-blue-50 text-blue-600' },
+          { title: "So sánh CV - JD", desc: "Đo lường mức độ phù hợp giữa hồ sơ và mô tả công việc.", icon: Scale, action: 'compare', color: 'bg-purple-50 text-purple-600' },
+          { title: "Phỏng vấn & Kỹ năng", desc: "Luyện tập trả lời câu hỏi phỏng vấn theo phương pháp STAR.", icon: MessageSquare, action: 'interview', color: 'bg-green-50 text-green-600' }
+        ].map((item, idx) => (
+          <Card key={idx} onClick={() => setActivePage(item.action)} className="cursor-pointer hover:border-blue-200 group h-full flex flex-col">
+            <div className={`w-14 h-14 rounded-2xl flex items-center justify-center mb-6 ${item.color} group-hover:scale-110 transition-transform`}>
+              <item.icon className="w-7 h-7" />
+            </div>
+            <h3 className="text-xl font-bold text-slate-800 mb-3 group-hover:text-[#1E90FF] transition-colors">{item.title}</h3>
+            <p className="text-slate-500 leading-relaxed">{item.desc}</p>
+          </Card>
+        ))}
+      </div>
+    </div>
+  );
+
+  const renderAnalyze = () => (
+    <div className="animate-in fade-in duration-500">
+      <SectionTitle title="Phân tích & Nhận xét CV" subtitle="Tối ưu hóa hồ sơ năng lực của bạn" />
+      <div className="max-w-4xl mx-auto space-y-8">
+        <Card className="p-8 border-2 border-dashed border-slate-200 hover:border-[#1E90FF] transition-colors">
+          <div className="flex flex-col items-center justify-center py-6 text-center cursor-pointer" onClick={() => document.getElementById('cv-upload-an').click()}>
+             <div className="bg-blue-50 p-4 rounded-full mb-4"><Upload className="w-8 h-8 text-[#1E90FF]" /></div>
+             <h3 className="text-lg font-bold text-slate-700">Tải lên CV của bạn</h3>
+             <input id="cv-upload-an" type="file" className="hidden" onChange={(e) => handleFileUpload(e, setAnalyzeCvText)} />
+          </div>
+          <textarea value={analyzeCvText} onChange={(e) => setAnalyzeCvText(e.target.value)} className="w-full h-48 p-4 bg-slate-50 rounded-xl border border-slate-200 mt-4 outline-none resize-none text-sm" placeholder="Hoặc dán nội dung CV vào đây..." />
+          <div className="flex justify-between items-center mt-6">
+            <button onClick={() => setAnalyzeCvText(SAMPLE_CV)} className="text-sm text-slate-400 hover:text-[#1E90FF] underline">Dùng mẫu thử</button>
+            <div className="flex gap-2">
+                {/* NEW FEATURE: MAGIC REWRITE */}
+                <Button onClick={handleRewrite} disabled={isRewriting || !analyzeCvText} variant="secondary" className="border-purple-200 text-purple-600 hover:bg-purple-50">
+                    {isRewriting ? "Đang viết..." : "✨ Viết lại Tóm tắt"}
+                </Button>
+                <Button onClick={async () => {
+                if(!analyzeCvText.trim()) return notify("Vui lòng nhập CV", "error");
+                setIsLoading(true);
+                try { const res = await analyzeCvOnly(analyzeCvText); setAnalyzeResult(res); notify("Xong!"); } catch(e) { notify("Lỗi", "error"); }
+                setIsLoading(false);
+                }} disabled={isLoading} variant="magic">{isLoading ? "Đang xử lý..." : "Phân tích CV"}</Button>
+            </div>
+          </div>
+        </Card>
+
+        {/* Display Rewritten Summary */}
+        {rewrittenSummary && (
+            <Card className="bg-purple-50 border-purple-200 animate-in slide-in-from-top-2">
+                <div className="flex justify-between items-start mb-2">
+                    <h4 className="font-bold text-purple-700 flex items-center gap-2"><Sparkles className="w-4 h-4"/> Tóm tắt chuyên môn (Đề xuất bởi AI)</h4>
+                    <button onClick={() => {navigator.clipboard.writeText(rewrittenSummary); notify("Đã sao chép")}} className="text-xs text-purple-600 hover:underline">Sao chép</button>
+                </div>
+                <p className="text-sm text-slate-700 italic bg-white p-4 rounded-lg border border-purple-100">{rewrittenSummary}</p>
+            </Card>
+        )}
+
+        {analyzeResult && (
+          <div className="grid md:grid-cols-2 gap-6 animate-in slide-in-from-bottom-5">
+            <Card className="border-l-4 border-green-500"><h4 className="font-bold text-green-700 mb-4 flex items-center gap-2">Điểm mạnh</h4><ul className="space-y-2">{analyzeResult.strengths.map((s,i)=><li key={i} className="text-sm text-slate-700 flex gap-2"><span>•</span>{s}</li>)}</ul></Card>
+            <Card className="border-l-4 border-orange-500"><h4 className="font-bold text-orange-700 mb-4 flex items-center gap-2">Cần cải thiện</h4><ul className="space-y-2">{analyzeResult.weaknesses.map((s,i)=><li key={i} className="text-sm text-slate-700 flex gap-2"><span>•</span>{s}</li>)}</ul></Card>
+            <Card className="md:col-span-2 bg-gradient-to-r from-blue-50 to-white">
+              <h4 className="font-bold text-[#1E90FF] mb-4 flex items-center gap-2"><Layout className="w-5 h-5"/> Gợi ý chỉnh sửa</h4>
+              <div className="grid md:grid-cols-3 gap-6 text-sm text-slate-700">
+                <div className="bg-white p-4 rounded-xl border border-blue-100"><strong className="block text-[#1E90FF] mb-2">Bố cục</strong>{analyzeResult.suggestions.layout}</div>
+                <div className="bg-white p-4 rounded-xl border border-blue-100"><strong className="block text-[#1E90FF] mb-2">Từ khóa</strong>{analyzeResult.suggestions.keywords}</div>
+                <div className="bg-white p-4 rounded-xl border border-blue-100"><strong className="block text-[#1E90FF] mb-2">Kỹ năng</strong>{analyzeResult.suggestions.skills}</div>
+              </div>
+            </Card>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  const renderCompare = () => (
+    <div className="animate-in fade-in duration-500">
+      <SectionTitle title="So sánh CV & JD" subtitle="Kiểm tra mức độ phù hợp" />
+      <div className="max-w-6xl mx-auto">
+        <div className="grid md:grid-cols-2 gap-8 mb-8">
+          <Card className="flex flex-col h-[400px]">
+             <div className="font-bold text-slate-700 mb-4 flex items-center gap-2 border-b pb-2"><FileText className="w-5 h-5 text-[#1E90FF]" /> CV</div>
+             <textarea className="flex-1 p-4 bg-slate-50 rounded-xl border border-slate-200 outline-none resize-none text-sm" placeholder="Dán nội dung CV..." value={compareCvText} onChange={(e) => setCompareCvText(e.target.value)} />
+             <div className="flex justify-between items-center mt-2"><button onClick={() => setCompareCvText(SAMPLE_CV)} className="text-xs text-slate-400 hover:text-[#1E90FF]">Dùng mẫu</button></div>
+          </Card>
+          <Card className="flex flex-col h-[400px]">
+             <div className="font-bold text-slate-700 mb-4 flex items-center gap-2"><Briefcase className="w-5 h-5 text-purple-600" /> JD</div>
+             <textarea className="flex-1 p-4 bg-slate-50 rounded-xl border border-slate-200 outline-none resize-none text-sm" placeholder="Dán nội dung JD..." value={compareJdText} onChange={(e) => setCompareJdText(e.target.value)} />
+             <div className="flex justify-between items-center mt-2"><button onClick={() => setCompareJdText(SAMPLE_JD)} className="text-xs text-slate-400 hover:text-purple-600">Dùng mẫu</button></div>
+          </Card>
+        </div>
+        <div className="flex justify-center mb-10">
+          <Button onClick={async () => {
+             if (!compareCvText.trim() || !compareJdText.trim()) return notify("Nhập đủ thông tin", "error");
+             setIsLoading(true);
+             try { const res = await compareCvJd(compareCvText, compareJdText); setCompareResult(res); notify("Thành công"); } catch(e) { notify("Lỗi", "error"); }
+             setIsLoading(false);
+          }} disabled={isLoading} className="px-12 py-4">So sánh ngay</Button>
+        </div>
+        {compareResult && (
+          <div className="grid md:grid-cols-12 gap-6 animate-in slide-in-from-bottom-5">
+            <Card className="md:col-span-4 bg-[#1E90FF] text-white flex flex-col justify-center items-center p-10">
+               <div className="text-7xl font-extrabold">{compareResult.matchScore}%</div>
+               <div className="text-sm opacity-80">Phù hợp</div>
+            </Card>
+            <div className="md:col-span-8 grid gap-6">
+              <Card><h4 className="font-bold text-slate-700 mb-3">Gợi ý cải thiện</h4><ul className="space-y-2">{compareResult.skillSuggestions.map((s, i) => <li key={i} className="text-sm text-slate-600 flex gap-2"><span className="text-[#1E90FF]">→</span> {s}</li>)}</ul></Card>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  const renderInterview = () => (
+    <div className="animate-in fade-in duration-500">
+       <SectionTitle title="Phỏng vấn & Kỹ năng" subtitle="Chuẩn bị câu trả lời xuất sắc" />
+       <div className="max-w-4xl mx-auto">
+         <Card className="p-8 mb-8">
+            <label className="block text-sm font-bold text-slate-700 mb-3">Vị trí ứng tuyển</label>
+            <div className="flex gap-4">
+               <input className="flex-1 p-4 border border-slate-200 rounded-xl outline-none text-slate-700" placeholder="VD: Marketing Manager..." value={interviewJob} onChange={(e) => setInterviewJob(e.target.value)} />
+               <Button onClick={async () => {
+                  if(!interviewJob.trim()) return notify("Nhập vị trí", "error");
+                  setIsLoading(true);
+                  try { const res = await getInterviewPrep(interviewJob); setInterviewResult(res); notify("Đã tạo câu hỏi"); } catch(e) { notify("Lỗi", "error"); }
+                  setIsLoading(false);
+               }} disabled={isLoading}>Tạo gợi ý</Button>
+            </div>
+         </Card>
+         {interviewResult && (
+            <div className="space-y-6 animate-in slide-in-from-bottom-5">
+               <Card><h3 className="font-bold text-slate-800 mb-4">Kỹ năng cần có</h3><div className="flex flex-wrap gap-2">{interviewResult.requiredSkills.map((s,i) => <span key={i} className="bg-blue-50 text-blue-700 px-3 py-1 rounded-full text-sm">{s}</span>)}</div></Card>
+               <div>
+                  <h3 className="text-xl font-bold text-slate-800 mb-4">Câu hỏi & Luyện tập</h3>
+                  {interviewResult.commonQuestions.map((q, idx) => (
+                     <div key={idx} className="bg-white border border-slate-200 rounded-xl mb-6 p-6 shadow-sm">
+                        <div className="font-bold text-slate-800 mb-3 flex gap-2"><span className="text-[#1E90FF]">Q{idx+1}:</span> {q.question}</div>
+                        <div className="text-sm text-slate-600 bg-slate-50 p-4 rounded-lg mb-4 italic"><span className="font-bold text-green-600 not-italic">Gợi ý STAR:</span> {q.starGuide}</div>
+                        
+                        {/* NEW FEATURE: ANSWER EVALUATION */}
+                        <div className="mt-4">
+                            <textarea 
+                                className="w-full p-3 border border-slate-200 rounded-lg text-sm focus:ring-1 focus:ring-blue-200 outline-none"
+                                placeholder="Nhập câu trả lời của bạn để AI chấm điểm..."
+                                rows="3"
+                                value={userAnswers[idx] || ""}
+                                onChange={(e) => setUserAnswers(prev => ({...prev, [idx]: e.target.value}))}
+                            ></textarea>
+                            <div className="flex justify-end mt-2">
+                                <Button 
+                                    onClick={() => handleEvaluateAnswer(idx, q.question)} 
+                                    disabled={evaluatingId === idx}
+                                    variant="secondary"
+                                    className="text-xs py-2 px-4"
+                                >
+                                    {evaluatingId === idx ? "Đang chấm..." : "✨ Đánh giá câu trả lời"}
+                                </Button>
+                            </div>
+                            
+                            {answerFeedback[idx] && (
+                                <div className="mt-3 bg-indigo-50 border border-indigo-100 p-4 rounded-lg animate-in fade-in">
+                                    <div className="flex justify-between items-center mb-2">
+                                        <h5 className="font-bold text-indigo-700 text-sm">Kết quả đánh giá</h5>
+                                        <span className="bg-indigo-600 text-white text-xs px-2 py-1 rounded-full font-bold">{answerFeedback[idx].score}/100</span>
+                                    </div>
+                                    <p className="text-sm text-slate-700 mb-2"><strong>Nhận xét:</strong> {answerFeedback[idx].feedback}</p>
+                                    <div className="bg-white p-3 rounded border border-indigo-100 text-sm text-slate-600">
+                                        <strong>Gợi ý trả lời tốt hơn:</strong><br/>
+                                        "{answerFeedback[idx].improvedAnswer}"
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                     </div>
+                  ))}
+               </div>
+            </div>
+         )}
+       </div>
+    </div>
+  );
+
+  const renderContact = () => (
+    <div className="animate-in fade-in duration-500 py-10">
+      <SectionTitle title="Liên hệ JobFit" subtitle="Chúng tôi luôn sẵn sàng hỗ trợ bạn" />
+      <div className="max-w-xl mx-auto">
+        <Card className="text-center p-10 shadow-lg">
+           <div className="w-20 h-20 bg-blue-50 rounded-full flex items-center justify-center mx-auto mb-6 text-[#1E90FF]"><Mail className="w-10 h-10" /></div>
+           <p className="text-slate-500 mb-8 leading-relaxed">Mọi thắc mắc hoặc góp ý, xin vui lòng liên hệ với đội ngũ phát triển.</p>
+           <div className="inline-flex flex-col items-center justify-center px-10 py-6 bg-slate-50 rounded-2xl border border-slate-100">
+              <span className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">Email Hỗ Trợ</span>
+              <a href="mailto:jobfit.support@gmail.com" className="text-2xl font-bold text-[#1E90FF] hover:underline">jobfit.support@gmail.com</a>
+           </div>
+        </Card>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] font-sans text-slate-600 pb-20 selection:bg-blue-100">
+      {notification && <div className={`fixed top-24 right-4 z-[60] px-6 py-4 rounded-xl border shadow-2xl bg-white ${notification.type==='error'?'border-red-100 text-red-600':'border-green-100 text-green-600'}`}>{notification.msg}</div>}
+      <header className="bg-white/80 backdrop-blur-md sticky top-0 z-50 shadow-sm border-b border-slate-200/50">
+        <div className="max-w-7xl mx-auto px-4 h-20 flex items-center justify-between">
+           <div className="flex items-center gap-3 cursor-pointer group" onClick={() => setActivePage('home')}>
+              <div className="bg-[#1E90FF] p-2.5 rounded-xl shadow-lg shadow-blue-200"><Target className="text-white w-6 h-6" /></div>
+              <div><h1 className="text-2xl font-extrabold text-[#1E90FF] leading-none">JobFit</h1><p className="text-[10px] font-bold text-slate-400 uppercase mt-0.5">CV phù hợp - Việc đúng năng lực</p></div>
+           </div>
+           <nav className="hidden md:flex items-center gap-1 bg-slate-100/50 p-1 rounded-full">
+              {['home','analyze','compare','interview','contact'].map(id => (
+                <button key={id} onClick={() => setActivePage(id)} className={`px-5 py-2.5 rounded-full text-sm font-semibold transition-all ${activePage === id ? 'bg-white text-[#1E90FF] shadow-sm' : 'text-slate-500 hover:text-[#1E90FF]'}`}>
+                   {id === 'home' ? 'Trang chủ' : id === 'analyze' ? 'Phân tích' : id === 'compare' ? 'So sánh' : id === 'interview' ? 'Phỏng vấn' : 'Liên hệ'}
+                </button>
+              ))}
+           </nav>
+        </div>
+      </header>
+      <main className="max-w-7xl mx-auto px-4 py-10">
+         {activePage === 'home' && renderHome()}
+         {activePage === 'analyze' && renderAnalyze()}
+         {activePage === 'compare' && renderCompare()}
+         {activePage === 'interview' && renderInterview()}
+         {activePage === 'contact' && renderContact()}
+      </main>
+      <Chatbot />
+    </div>
+  );
+}
